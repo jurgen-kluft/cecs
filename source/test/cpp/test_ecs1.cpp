@@ -104,6 +104,107 @@ UNITTEST_SUITE_BEGIN(ecs1)
 
             world_destroy(world);
         }
+
+        UNITTEST_TEST(component_add_get_remove_and_destroy)
+        {
+            world_t* world = world_init(128, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            REGISTER_COMPONENT(world, position_t, 0);
+            REGISTER_COMPONENT(world, velocity_t, 1);
+
+            const entity_t entity = create_entity(world);
+            const position_t initial_position = { 1, 2, 3 };
+            position_t* position = ADD_COMPONENT(world, entity, position_t, 0, &initial_position);
+            CHECK_NOT_NULL(position);
+            CHECK_EQUAL((u32)1, position->x);
+            CHECK_EQUAL((u32)2, position->y);
+            CHECK_EQUAL((u32)3, position->z);
+
+            const position_t replacement = { 4, 5, 6 };
+            CHECK_EQUAL(position, ADD_COMPONENT(world, entity, position_t, 0, &replacement));
+            position = GET_COMPONENT(world, entity, position_t, 0);
+            CHECK_NOT_NULL(position);
+            CHECK_EQUAL((u32)4, position->x);
+            CHECK_EQUAL((u32)5, position->y);
+            CHECK_EQUAL((u32)6, position->z);
+
+            velocity_t* velocity = ADD_COMPONENT(world, entity, velocity_t, 1, nullptr);
+            CHECK_NOT_NULL(velocity);
+            CHECK_EQUAL((u32)0, velocity->x);
+            CHECK_EQUAL((u32)0, velocity->y);
+            CHECK_EQUAL((u32)0, velocity->z);
+            CHECK_EQUAL((u32)0, velocity->speed);
+
+            REMOVE_COMPONENT(world, entity, 0);
+            CHECK_NULL(GET_COMPONENT(world, entity, position_t, 0));
+            REMOVE_COMPONENT(world, entity, 0);
+
+            const entity_t destroyed = create_entity(world);
+            CHECK_NOT_NULL(ADD_COMPONENT(world, destroyed, position_t, 0, &initial_position));
+            destroy_entity(world, destroyed);
+            CHECK_NULL(GET_COMPONENT(world, destroyed, position_t, 0));
+
+            world_destroy(world);
+        }
+
+        UNITTEST_TEST(component_ids_cross_mask_word_boundary)
+        {
+            world_t* world = world_init(128, 65);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            REGISTER_COMPONENT(world, position_t, 64);
+            const entity_t entity = create_entity(world);
+            const position_t initial = { 17, 29, 43 };
+            CHECK_NOT_NULL(ADD_COMPONENT(world, entity, position_t, 64, &initial));
+
+            position_t* component = GET_COMPONENT(world, entity, position_t, 64);
+            CHECK_NOT_NULL(component);
+            CHECK_EQUAL((u32)17, component->x);
+            CHECK_EQUAL((u32)29, component->y);
+            CHECK_EQUAL((u32)43, component->z);
+
+            world_destroy(world);
+        }
+
+        UNITTEST_TEST(component_storage_grows_across_pages)
+        {
+            world_t* world = world_init(2048, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            REGISTER_COMPONENT(world, position_t, 0);
+            const u32 boundary_index = world->m_page_size / sizeof(position_t);
+            const u32 element_count  = boundary_index + 1u;
+            entity_t  before_boundary = 0;
+            entity_t  after_boundary  = 0;
+
+            for (u32 i = 0; i < element_count; ++i)
+            {
+                const entity_t entity = create_entity(world);
+                const position_t initial = { i, i + 1u, ~i };
+                CHECK_NOT_NULL(ADD_COMPONENT(world, entity, position_t, 0, &initial));
+                if (i + 1u == boundary_index)
+                    before_boundary = entity;
+                else if (i == boundary_index)
+                    after_boundary = entity;
+            }
+
+            position_t* before = GET_COMPONENT(world, before_boundary, position_t, 0);
+            position_t* after  = GET_COMPONENT(world, after_boundary, position_t, 0);
+            CHECK_NOT_NULL(before);
+            CHECK_NOT_NULL(after);
+            CHECK_EQUAL(boundary_index - 1u, before->x);
+            CHECK_EQUAL(boundary_index, after->x);
+            CHECK_EQUAL(~boundary_index, after->z);
+
+            world_destroy(world);
+        }
     }
 }
 UNITTEST_SUITE_END
