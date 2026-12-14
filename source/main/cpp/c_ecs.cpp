@@ -6,35 +6,27 @@
 
 #include "cecs/c_ecs.h"
 
-#if defined(_WIN32)
-#    define WIN32_LEAN_AND_MEAN
-#    include <windows.h>
-#else
-#    include <sys/mman.h>
-#    include <unistd.h>
-#endif
-
 namespace ncore
 {
     namespace necs
     {
         enum EConfiguration
         {
-            ECS_MAX_ENTITIES   = 65536u,
-            ECS_MAX_COMPONENTS = 256u,
-            ECS_INVALID_SLOT   = 0xFFFFu,
-            ECS_MIN_PAGE_SIZE  = 16384u, // 16 KiB
+            MAX_ENTITIES   = 65536u,
+            MAX_COMPONENTS = 256u,
+            INVALID_SLOT   = 0xFFFFu,
+            MIN_PAGE_SIZE  = 16384u, // 16 KiB
         };
 
-#define ECS_NULL_ENTITY ((ecs_entity_t)0u)
-#define ECS_INDEX_MASK 0x0000FFFFu
-#define ECS_GEN_SHIFT 16u
+#define NULL_ENTITY ((entity_t)0u)
+#define INDEX_MASK 0x0000FFFFu
+#define GEN_SHIFT 16u
 
-        static inline u16          ecs_entity_index(ecs_entity_t e) { return (u16)(e & ECS_INDEX_MASK); }
-        static inline u16          ecs_entity_gen(ecs_entity_t e) { return (u16)(e >> ECS_GEN_SHIFT); }
-        static inline ecs_entity_t ecs_make_entity(u16 index, u16 gen) { return ((ecs_entity_t)gen << ECS_GEN_SHIFT) | (ecs_entity_t)index; }
+        static inline u16      entity_index(entity_t e) { return (u16)(e & INDEX_MASK); }
+        static inline u16      entity_gen(entity_t e) { return (u16)(e >> GEN_SHIFT); }
+        static inline entity_t make_entity(u16 index, u16 gen) { return ((entity_t)gen << GEN_SHIFT) | (entity_t)index; }
 
-        struct ecs_mask_t
+        struct mask_t
         {
             u64 words[4]; // 256 bits = 32 bytes (2 entities per 64B cache line)
         };
@@ -78,30 +70,33 @@ namespace ncore
         /* -------------------------------------------------------------------------
          * 3. Bitmask Helpers
          * ------------------------------------------------------------------------- */
-        static inline void ecs_mask_set(ecs_mask_t* m, u8 comp_id) { m->words[comp_id >> 6] |= (1ULL << (comp_id & 63u)); }
-        static inline void ecs_mask_clear(ecs_mask_t* m, u8 comp_id) { m->words[comp_id >> 6] &= ~(1ULL << (comp_id & 63u)); }
-        static inline bool ecs_mask_has(const ecs_mask_t* m, u8 comp_id) { return (m->words[comp_id >> 6] & (1ULL << (comp_id & 63u))) != 0; }
+        static inline void mask_set(mask_t* m, u8 comp_id) { m[comp_id >> 6] |= (1ULL << (comp_id & 63u)); }
+        static inline void mask_clear(mask_t* m, u8 comp_id) { m[comp_id >> 6] &= ~(1ULL << (comp_id & 63u)); }
+        static inline bool mask_has(const mask_t* m, u8 comp_id) { return (m[comp_id >> 6] & (1ULL << (comp_id & 63u))) != 0; }
 
         /* -------------------------------------------------------------------------
          * 4. World & Component Bin Lifecycle
          * ------------------------------------------------------------------------- */
-        static void ecs_entity_allocator_init(ecs_world_t* w)
+        static void entity_allocator_init(world_t* w)
         {
-            // Slot 0 is reserved for ECS_NULL_ENTITY; valid indices start at 1
+            // Slot 0 is reserved for NULL_ENTITY; valid indices start at 1
             w->high_water_entity = 1u;
-            w->free_head         = ECS_INVALID_SLOT;
+            w->free_head         = INVALID_SLOT;
             w->alive_count       = 0u;
-            g_memset(w->generations, 0, ECS_MAX_ENTITIES * sizeof(u16));
+            g_memset(w->generations, 0, MAX_ENTITIES * sizeof(u16));
         }
 
-        ecs_world_t* ecs_world_init()
+        world_t* world_init(u16 max_components)
         {
+            // align max_components up to the nearest multiple of 64 (mask word size)
+            max_components = (u16)((max_components + 63) & ~63);
+
             // Use virtual memory to allocate the world structure and arrays
-            u32 reserve_size = sizeof(ecs_world_t);
-            reserve_size += (u32)(sizeof(ecs_mask_t) * ECS_MAX_ENTITIES);
-            reserve_size += (u32)(sizeof(component_bin_t) * ECS_MAX_COMPONENTS);
-            reserve_size += (u32)(sizeof(u16) * ECS_MAX_ENTITIES); // generations
-            reserve_size += (u32)(sizeof(u16) * ECS_MAX_ENTITIES); // free_next
+            u32 reserve_size = sizeof(world_t);
+            reserve_size += (u32)(sizeof(u64) * max_components * MAX_ENTITIES);
+            reserve_size += (u32)(sizeof(component_bin_t) * MAX_COMPONENTS);
+            reserve_size += (u32)(sizeof(u16) * MAX_ENTITIES); // generations
+            reserve_size += (u32)(sizeof(u16) * MAX_ENTITIES); // free_next
 
             // Align reserve size to num pages
             u32 page_size = v_alloc_get_page_size();
@@ -111,42 +106,43 @@ namespace ncore
             byte* cursor    = base;
             u64   committed = 0;
 
-            ecs_world_t* w = s_cursor_advance<ecs_world_t>(cursor, sizeof(ecs_world_t));
+            world_t* w = s_cursor_advance<world_t>(cursor, (uint_t)sizeof(world_t));
             s_cursor_commit(base, cursor, committed, page_size);
             w->page_size = page_size;
 
-            w->masks       = s_cursor_advance<ecs_mask_t>(cursor, sizeof(ecs_mask_t) * ECS_MAX_ENTITIES);
-            w->bins        = s_cursor_advance<component_bin_t>(cursor, sizeof(component_bin_t) * ECS_MAX_COMPONENTS);
-            w->generations = s_cursor_advance<u16>(cursor, sizeof(u16) * ECS_MAX_ENTITIES);
-            w->free_next   = s_cursor_advance<u16>(cursor, sizeof(u16) * ECS_MAX_ENTITIES);
+            w->mask_words_per_entity = max_components >> 6;
+            w->masks                 = s_cursor_advance<mask_t>(cursor, (uint_t)sizeof(mask_t) * w->mask_words_per_entity * MAX_ENTITIES);
+            w->bins                  = s_cursor_advance<component_bin_t>(cursor, (uint_t)sizeof(component_bin_t) * MAX_COMPONENTS);
+            w->generations           = s_cursor_advance<u16>(cursor, (uint_t)sizeof(u16) * MAX_ENTITIES);
+            w->free_next             = s_cursor_advance<u16>(cursor, (uint_t)sizeof(u16) * MAX_ENTITIES);
 
             s_cursor_commit(base, cursor, committed, page_size);
 
-            ecs_entity_allocator_init(w);
+            entity_allocator_init(w);
 
             return w;
         }
 
-        void ecs_register_component(ecs_world_t* w, u8 comp_id, u32 element_size)
+        void register_component(world_t* w, u8 comp_id, u32 element_size)
         {
             component_bin_t* bin = &w->bins[comp_id];
             g_memset(bin, 0, sizeof(*bin));
 
             bin->element_size       = element_size;
-            bin->dense_dat_reserved = math::alignUp((u32)(ECS_MAX_ENTITIES * element_size), w->page_size);
+            bin->dense_dat_reserved = math::alignUp((u32)(MAX_ENTITIES * element_size), w->page_size);
 
             // Reserve virtual address space ONLY — 0 KiB physical RAM committed yet
         }
 
-        void ecs_world_destroy(ecs_world_t* w)
+        void world_destroy(world_t* w)
         {
-            for (u32 i = 0; i < ECS_MAX_COMPONENTS; ++i)
+            for (u32 i = 0; i < MAX_COMPONENTS; ++i)
             {
                 component_bin_t* bin = &w->bins[i];
                 if (bin->element_size == 0)
                     continue;
-                v_alloc_release(bin->sparse, ECS_MAX_ENTITIES * sizeof(u16));
-                v_alloc_release(bin->dense_entities, ECS_MAX_ENTITIES * sizeof(u16));
+                v_alloc_release(bin->sparse, MAX_ENTITIES * sizeof(u16));
+                v_alloc_release(bin->dense_entities, MAX_ENTITIES * sizeof(u16));
                 v_alloc_release(bin->dense_data, bin->dense_dat_reserved);
             }
         }
@@ -154,14 +150,14 @@ namespace ncore
         /* -------------------------------------------------------------------------
          * 5. Add / Get / Remove Operations
          * ------------------------------------------------------------------------- */
-        void* ecs_add_raw(ecs_world_t* w, u16 entity, u8 comp_id, const void* initial_data)
+        void* add_raw(world_t* w, u16 entity, u8 comp_id, const void* initial_data)
         {
             component_bin_t* bin = &w->bins[comp_id];
 
             // Lazy-commit the 128 KiB sparse lookup table on first ever component insertion
             if (!bin->sparse_committed)
             {
-                u32 sparse_bytes = ECS_MAX_ENTITIES * sizeof(u16); // 128 KiB (8 x 16 KiB pages)
+                u32 sparse_bytes = MAX_ENTITIES * sizeof(u16); // 128 KiB (8 x 16 KiB pages)
                 v_alloc_commit(bin->sparse, sparse_bytes);
                 g_memset(bin->sparse, 0xFF, sparse_bytes);
                 bin->sparse_committed = true;
@@ -169,7 +165,7 @@ namespace ncore
 
             // If entity already has this component, overwrite and return existing slot
             u16 existing = bin->sparse[entity];
-            if (existing != ECS_INVALID_SLOT)
+            if (existing != INVALID_SLOT)
             {
                 void* dst = bin->dense_data + ((u32)existing * bin->element_size);
                 if (initial_data)
@@ -207,7 +203,8 @@ namespace ncore
             }
             bin->last_entity = entity;
 
-            ecs_mask_set(&w->masks[entity], comp_id);
+            const u32 mask_idx = entity * w->mask_words_per_entity;
+            mask_set(&w->masks[mask_idx], comp_id);
             if (entity >= w->high_water_entity)
             {
                 w->high_water_entity = entity + 1u;
@@ -225,39 +222,41 @@ namespace ncore
             return dst;
         }
 
-        void* ecs_get_raw(const ecs_world_t* w, u16 entity, u8 comp_id)
+        void* get_raw(const world_t* w, u16 entity, u8 comp_id)
         {
-            if (!ecs_mask_has(&w->masks[entity], comp_id))
+            const u32 mask_idx = entity * w->mask_words_per_entity;
+            if (!mask_has(&w->masks[mask_idx], comp_id))
                 return NULL;
             const component_bin_t* bin  = &w->bins[comp_id];
             u16                    slot = bin->sparse[entity];
             return (void*)(bin->dense_data + ((u32)slot * bin->element_size));
         }
 
-        void ecs_remove_component(ecs_world_t* w, u16 entity, u8 comp_id)
+        void remove_component(world_t* w, u16 entity, u8 comp_id)
         {
-            if (!ecs_mask_has(&w->masks[entity], comp_id))
+            const u32 mask_idx = entity * w->mask_words_per_entity;
+            if (!mask_has(&w->masks[mask_idx], comp_id))
                 return;
             component_bin_t* bin = &w->bins[comp_id];
 
             // Leave tombstone in dense_data until end-of-frame maintenance so pointers stay valid
-            bin->sparse[entity] = ECS_INVALID_SLOT;
+            bin->sparse[entity] = INVALID_SLOT;
             bin->dirty          = true;
-            ecs_mask_clear(&w->masks[entity], comp_id);
+            mask_clear(&w->masks[mask_idx], comp_id);
         }
 
-        static inline bool ecs_is_alive(const ecs_world_t* w, ecs_entity_t e)
+        static inline bool is_alive(const world_t* w, entity_t e)
         {
-            u16 idx = ecs_entity_index(e);
-            u16 gen = ecs_entity_gen(e);
+            u16 idx = entity_index(e);
+            u16 gen = entity_gen(e);
             return (gen != 0u) && (w->generations[idx] == gen);
         }
 
-        ecs_entity_t ecs_create_entity(ecs_world_t* w)
+        entity_t create_entity(world_t* w)
         {
             u16 idx;
 
-            if (w->free_head != ECS_INVALID_SLOT)
+            if (w->free_head != INVALID_SLOT)
             {
                 // Pop recycled index from free list
                 idx          = w->free_head;
@@ -268,7 +267,7 @@ namespace ncore
                 // Bump allocate next fresh index (max 65,535 entities: indices 1..65535)
                 if (w->high_water_entity == 0u)
                 {
-                    return ECS_NULL_ENTITY; // Wrapped past 65535: world is full
+                    return NULL_ENTITY; // Wrapped past 65535: world is full
                 }
                 idx = w->high_water_entity++;
             }
@@ -279,26 +278,28 @@ namespace ncore
                 gen = 1u;
             w->generations[idx] = gen;
 
-            g_memset(&w->masks[idx], 0, sizeof(ecs_mask_t));
+            const u32 mask_index = (u32)idx * w->mask_words_per_entity;
+            g_memset(&w->masks[mask_index], 0, sizeof(mask_t) * w->mask_words_per_entity);
             w->alive_count++;
 
-            return ecs_make_entity(idx, gen);
+            return make_entity(idx, gen);
         }
 
-        void ecs_destroy_entity(ecs_world_t* w, ecs_entity_t e)
+        void destroy_entity(world_t* w, entity_t e)
         {
-            u16 idx = ecs_entity_index(e);
-            u16 gen = ecs_entity_gen(e);
+            u32 idx = entity_index(e);
+            u32 gen = entity_gen(e);
 
             // Ignore null or already-destroyed handles safely
             if (gen == 0u || w->generations[idx] != gen)
                 return;
 
             // Strip all active components by walking set bits in this entity's 256-bit mask
-            ecs_mask_t* mask = &w->masks[idx];
-            for (uint32_t word_idx = 0; word_idx < 4u; ++word_idx)
+            const u32 mask_index = idx * w->mask_words_per_entity;
+            mask_t*   mask       = &w->masks[mask_index];
+            for (u32 word_idx = 0; word_idx < w->mask_words_per_entity; ++word_idx)
             {
-                uint64_t bits = mask->words[word_idx];
+                u64 bits = mask[word_idx];
                 while (bits != 0ULL)
                 {
                     // Find lowest set bit (portable GCC/Clang/MSVC builtin)
@@ -306,16 +307,16 @@ namespace ncore
                     unsigned long bit;
                     _BitScanForward64(&bit, bits);
 #else
-                    uint32_t bit = (uint32_t)__builtin_ctzll(bits);
+                    u32 bit = (u32)__builtin_ctzll(bits);
 #endif
                     u8 comp_id = (u8)((word_idx << 6u) + bit);
-                    ecs_remove_component(w, idx, comp_id);
+                    remove_component(w, idx, comp_id);
 
                     bits &= (bits - 1ULL); // Clear lowest set bit
                 }
             }
 
-            // Invalidate handle immediately: bump generation so stale handles fail ecs_is_alive()
+            // Invalidate handle immediately: bump generation so stale handles fail is_alive()
             u16 next_gen = (u16)(gen + 1u);
             if (next_gen == 0u)
                 next_gen = 1u;
@@ -330,7 +331,7 @@ namespace ncore
         /* -------------------------------------------------------------------------
          * 6. End-of-Frame Maintenance: Compact Tombstones + Sort by Entity ID
          * ------------------------------------------------------------------------- */
-        void ecs_bin_maintain(component_bin_t* bin, void* scratch_elem)
+        void bin_maintain(component_bin_t* bin, void* scratch_elem)
         {
             if (!bin->dirty || bin->count == 0)
                 return;
@@ -340,7 +341,7 @@ namespace ncore
             for (u16 read = 0; read < bin->count; ++read)
             {
                 u16 ent = bin->dense_entities[read];
-                if (bin->sparse[ent] == ECS_INVALID_SLOT)
+                if (bin->sparse[ent] == INVALID_SLOT)
                 {
                     continue; // Skip deleted tombstone
                 }
@@ -376,14 +377,14 @@ namespace ncore
             bin->last_entity = (bin->count > 0) ? bin->dense_entities[bin->count - 1u] : 0;
             bin->dirty       = false;
         }
-        void ecs_maintain_all(ecs_world_t* w)
+        void maintain_all(world_t* w)
         {
             u8 scratch[1024]; // Stack buffer for components <= 1 KiB
-            for (u32 i = 0; i < ECS_MAX_COMPONENTS; ++i)
+            for (u32 i = 0; i < MAX_COMPONENTS; ++i)
             {
                 if (w->bins[i].dirty)
                 {
-                    ecs_bin_maintain(&w->bins[i], scratch);
+                    bin_maintain(&w->bins[i], scratch);
                 }
             }
         }
