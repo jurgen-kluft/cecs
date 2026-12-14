@@ -54,6 +54,31 @@ namespace ncore
             return true;
         }
 
+        template <typename T>
+        static void s_ensure_committed(T* base, u32& committed_bytes, u32 required_bytes, u32 maximum_bytes, u32 page_size, bool initialize_new = false, u8 initial_value = 0)
+        {
+            ASSERT(base != nullptr);
+            ASSERT(page_size != 0);
+            ASSERT((page_size & (page_size - 1u)) == 0);
+            ASSERT(required_bytes <= maximum_bytes);
+            ASSERT(maximum_bytes <= 0xFFFFFFFFu - (page_size - 1u));
+            ASSERT(((uptr_t)base % page_size) == 0);
+            ASSERT((committed_bytes % page_size) == 0);
+
+            const u32 reserved_bytes = math::alignUp(maximum_bytes, page_size);
+            const u32 target_bytes   = math::alignUp(required_bytes, page_size);
+            ASSERT(committed_bytes <= reserved_bytes);
+            ASSERT(target_bytes <= reserved_bytes);
+            if (target_bytes <= committed_bytes)
+                return;
+
+            byte* region = (byte*)base;
+            v_alloc_commit(region + committed_bytes, target_bytes - committed_bytes);
+            if (initialize_new)
+                g_memset(region + committed_bytes, initial_value, target_bytes - committed_bytes);
+            committed_bytes = target_bytes;
+        }
+
         /* -------------------------------------------------------------------------
          * 3. Entity & Bitmask Helpers
          * ------------------------------------------------------------------------- */
@@ -153,23 +178,25 @@ namespace ncore
             g_memset(bin, 0, sizeof(*bin));
             bin->m_element_size = element_size;
 
-            // Reserve virtual address space ONLY — 0 KiB physical RAM committed yet
-            // const u32 dense_dat_reserved = math::alignUp((u32)(w->m_max_entities * bin->m_element_size), w->m_page_size);
-            // bin->m_dense_data            = (u8*)v_alloc_reserve(dense_dat_reserved);
-            // const u32 dense_ent_reserved = math::alignUp((u32)(w->m_max_entities * sizeof(u16)), w->m_page_size);
-            // bin->m_dense_entities        = (u16*)v_alloc_reserve(dense_ent_reserved);
-            // bin->m_sparse                = (u16*)v_alloc_reserve(math::alignUp((u32)(w->m_max_entities * sizeof(u16)), w->m_page_size));
+            const u32 sparse_max_bytes         = w->m_max_entities * sizeof(u16);
+            const u32 dense_data_max_bytes     = w->m_max_entities * bin->m_element_size;
+            const u32 dense_entities_max_bytes = w->m_max_entities * sizeof(u16);
+            const u32 sparse_reserved_bytes         = math::alignUp(sparse_max_bytes, w->m_page_size);
+            const u32 dense_data_reserved_bytes     = math::alignUp(dense_data_max_bytes, w->m_page_size);
+            const u32 dense_entities_reserved_bytes = math::alignUp(dense_entities_max_bytes, w->m_page_size);
+            const u32 reserve_size                  = sparse_reserved_bytes + dense_data_reserved_bytes + dense_entities_reserved_bytes;
 
-            u32 reserve_size = (u32)(w->m_max_entities * sizeof(u16));      // sparse
-            reserve_size += (u32)(w->m_max_entities * bin->m_element_size); // dense_data
-            reserve_size += (u32)(w->m_max_entities * sizeof(u16));         // dense_entities
+            byte* base = (byte*)v_alloc_reserve(reserve_size);
+            if (base == nullptr)
+            {
+                bin->m_element_size = 0;
+                return;
+            }
 
-            reserve_size          = math::alignUp(reserve_size, w->m_page_size);
-            byte* base            = (byte*)v_alloc_reserve(reserve_size);
-            bin->m_reserved_pages = reserve_size / w->m_page_size;
+            bin->m_reserved_pages = (u16)(reserve_size / w->m_page_size);
             bin->m_sparse         = (u16*)base;
-            bin->m_dense_data     = base + (u32)(w->m_max_entities * sizeof(u16));
-            bin->m_dense_entities = (u16*)(bin->m_dense_data + (u32)(w->m_max_entities * bin->m_element_size));
+            bin->m_dense_data     = base + sparse_reserved_bytes;
+            bin->m_dense_entities = (u16*)(base + sparse_reserved_bytes + dense_data_reserved_bytes);
         }
 
         /* -------------------------------------------------------------------------
@@ -185,21 +212,9 @@ namespace ncore
             if (bin->m_element_size == 0)
                 return nullptr;
 
-            // Lazy-commit the 128 KiB sparse lookup table on first ever component insertion
-            if (bin->m_dense_data_committed_size == 0)
-            {
-                u32 sparse_bytes = w->m_max_entities * sizeof(u16); // 128 KiB (8 x 16 KiB pages)
-                v_alloc_commit(bin->m_sparse, sparse_bytes);
-                g_memset(bin->m_sparse, 0xFF, sparse_bytes);
-
-                bin->m_dense_data_committed_size = w->m_page_size;
-                v_alloc_commit(bin->m_dense_data, w->m_page_size);
-
-                bin->m_dense_entities_committed_size = w->m_page_size;
-                v_alloc_commit(bin->m_dense_entities, w->m_page_size);
-            }
-
-            const u32 slot = bin->m_count;
+            const u32 sparse_required_bytes = ((u32)index + 1u) * sizeof(u16);
+            const u32 sparse_max_bytes      = w->m_max_entities * sizeof(u16);
+            s_ensure_committed(bin->m_sparse, bin->m_sparse_committed_size, sparse_required_bytes, sparse_max_bytes, w->m_page_size, true, 0xFFu);
 
             // If entity already has this component, overwrite and return existing slot
             u16 existing = bin->m_sparse[index];
@@ -211,21 +226,17 @@ namespace ncore
                 return dst;
             }
 
-            // Commit next 16 KiB page of dense_entities
-            const u32 entities_data_size = (slot + 1u) * sizeof(u16);
-            if (entities_data_size >= bin->m_dense_entities_committed_size)
-            {
-                v_alloc_commit((u8*)bin->m_dense_entities + entities_data_size, w->m_page_size);
-                bin->m_dense_entities_committed_size += w->m_page_size;
-            }
+            const u32 slot = bin->m_count;
+            if (slot >= w->m_max_entities)
+                return nullptr;
 
-            // Commit next 16 KiB page of dense_data
-            const u32 req_dat_bytes = (u32)(slot + 1u) * bin->m_element_size;
-            if (req_dat_bytes >= bin->m_dense_data_committed_size)
-            {
-                v_alloc_commit(bin->m_dense_data + bin->m_dense_data_committed_size, w->m_page_size);
-                bin->m_dense_data_committed_size += w->m_page_size;
-            }
+            const u32 dense_entities_required_bytes = (slot + 1u) * sizeof(u16);
+            const u32 dense_entities_max_bytes      = w->m_max_entities * sizeof(u16);
+            s_ensure_committed(bin->m_dense_entities, bin->m_dense_entities_committed_size, dense_entities_required_bytes, dense_entities_max_bytes, w->m_page_size);
+
+            const u32 dense_data_required_bytes = (slot + 1u) * bin->m_element_size;
+            const u32 dense_data_max_bytes      = w->m_max_entities * bin->m_element_size;
+            s_ensure_committed(bin->m_dense_data, bin->m_dense_data_committed_size, dense_data_required_bytes, dense_data_max_bytes, w->m_page_size);
 
             bin->m_sparse[index]        = slot;
             bin->m_dense_entities[slot] = index;
@@ -354,7 +365,7 @@ namespace ncore
                     u32 bit = (u32)__builtin_ctzll(bits);
 #endif
                     u8 comp_id = (u8)((word_idx << 6u) + bit);
-                    remove_component(w, idx, comp_id);
+                    remove_component(w, e, comp_id);
 
                     bits &= (bits - 1ULL); // Clear lowest set bit
                 }

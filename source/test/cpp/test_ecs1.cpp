@@ -205,6 +205,95 @@ UNITTEST_SUITE_BEGIN(ecs1)
 
             world_destroy(world);
         }
+
+        UNITTEST_TEST(sparse_lookup_grows_for_high_entity_indices)
+        {
+            world_t* world = world_init(8193, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            REGISTER_COMPONENT(world, position_t, 0);
+            const u32 high_index = world->m_page_size / sizeof(u16);
+            entity_t  high_entity = 0;
+            for (u32 i = 0; i <= high_index; ++i)
+                high_entity = create_entity(world);
+
+            const position_t initial = { 101, 202, 303 };
+            CHECK_NOT_NULL(ADD_COMPONENT(world, high_entity, position_t, 0, &initial));
+            position_t* component = GET_COMPONENT(world, high_entity, position_t, 0);
+            CHECK_NOT_NULL(component);
+            CHECK_EQUAL((u32)101, component->x);
+            CHECK_EQUAL((u32)202, component->y);
+            CHECK_EQUAL((u32)303, component->z);
+
+            world_destroy(world);
+        }
+
+        UNITTEST_TEST(dense_entity_storage_grows_across_pages)
+        {
+            world_t* world = world_init(8193, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            REGISTER_COMPONENT(world, position_t, 0);
+            const u32 boundary_index = world->m_page_size / sizeof(u16);
+            entity_t  boundary_entity = 0;
+            for (u32 i = 0; i <= boundary_index; ++i)
+            {
+                const entity_t entity = create_entity(world);
+                const position_t initial = { i, i + 1u, i + 2u };
+                CHECK_NOT_NULL(ADD_COMPONENT(world, entity, position_t, 0, &initial));
+                if (i == boundary_index)
+                    boundary_entity = entity;
+            }
+
+            position_t* component = GET_COMPONENT(world, boundary_entity, position_t, 0);
+            CHECK_NOT_NULL(component);
+            CHECK_EQUAL(boundary_index, component->x);
+            CHECK_EQUAL(boundary_index + 1u, component->y);
+            CHECK_EQUAL(boundary_index + 2u, component->z);
+
+            world_destroy(world);
+        }
+
+        UNITTEST_TEST(component_bin_capacity_is_enforced)
+        {
+            world_t* world = world_init(1, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            REGISTER_COMPONENT(world, position_t, 0);
+            entity_t first_entity = 0;
+            entity_t other_entity = 0;
+            const position_t initial = { 7, 8, 9 };
+            for (u32 i = 0; i < world->m_max_entities; ++i)
+            {
+                const entity_t entity = create_entity(world);
+                CHECK_NOT_EQUAL((entity_t)0xFFFFFFFFu, entity);
+                CHECK_NOT_NULL(ADD_COMPONENT(world, entity, position_t, 0, &initial));
+                if (i == 0)
+                    first_entity = entity;
+                else if (i == 1)
+                    other_entity = entity;
+            }
+
+            destroy_entity(world, first_entity);
+            const entity_t replacement = create_entity(world);
+            CHECK_NOT_EQUAL(first_entity, replacement);
+            CHECK_NULL(ADD_COMPONENT(world, replacement, position_t, 0, &initial));
+            CHECK_NULL(GET_COMPONENT(world, replacement, position_t, 0));
+
+            position_t* other_component = GET_COMPONENT(world, other_entity, position_t, 0);
+            CHECK_NOT_NULL(other_component);
+            CHECK_EQUAL((u32)7, other_component->x);
+            CHECK_EQUAL((u32)8, other_component->y);
+            CHECK_EQUAL((u32)9, other_component->z);
+
+            world_destroy(world);
+        }
     }
 }
 UNITTEST_SUITE_END
