@@ -22,7 +22,7 @@ namespace ncore
         struct world_t
         {
             mask_t*   m_masks;             // 2 MiB flat array
-            cp_bin_t* m_bins;              // ~16 KiB metadata
+            cp_bin_t* m_bins;              // Array of component bins
             u16*      m_generations;       // 128 KiB: 0 = dead, >= 1 = alive
             u16*      m_free_next;         // 128 KiB: intrusive free-list next index
             u32       m_page_size;         // >= 16384

@@ -25,11 +25,13 @@ namespace ncore
             u16* m_sparse;                        // Reserved 128 KiB; committed lazily on first add
             u16* m_dense_entities;                // Reserved 128 KiB; committed in 16 KiB pages
             u8*  m_dense_data;                    // Reserved 65536 * element_size; committed in 16 KiB pages
-            u32  m_dense_entities_committed_size; // Committed number of bytes
-            u32  m_dense_data_committed_size;     // Committed number of bytes
+            u32  m_sparse_committed_size;         // Committed number of bytes for m_sparse
+            u32  m_dense_data_committed_size;     // Committed number of bytes for m_dense_data
+            u32  m_dense_entities_committed_size; // Committed number of bytes for m_dense_entities
             u32  m_element_size;                  // sizeof(ComponentStruct)
             u16  m_count;                         // Active + tombstone count
             u16  m_last_entity;                   // Tracks monotonic order to skip sorting if already sorted
+            u16  m_reserved_pages;                // Number of reserved pages for this component bin
             bool m_dirty;                         // True if tombstones exist or out-of-order insert occurred
         };
 
@@ -40,10 +42,10 @@ namespace ncore
             return result;
         }
 
-        static bool s_cursor_commit(byte* base, byte* cursor, u64& committed, u32 page_size)
+        static bool s_cursor_commit(byte* base, byte* cursor, u32& committed, u32 page_size)
         {
-            const u64 end      = (u64)(cursor - base);
-            const u64 required = (end + page_size - 1) & ~((u64)page_size - 1);
+            const u32 end      = (u32)(cursor - base);
+            const u32 required = (end + page_size - 1) & ~(page_size - 1);
             if (required > committed)
             {
                 v_alloc_commit(base + committed, (uint_t)(required - committed));
@@ -99,8 +101,9 @@ namespace ncore
             byte* base = (byte*)v_alloc_reserve((uint_t)reserve_size);
             if (base == nullptr)
                 return nullptr;
+                
             byte* cursor    = base;
-            u64   committed = 0;
+            u32   committed = 0;
 
             world_t* w = s_cursor_advance<world_t>(cursor, 1);
             s_cursor_commit(base, cursor, committed, page_size);
@@ -128,18 +131,14 @@ namespace ncore
         void world_destroy(world_t* w)
         {
             const u32 page_size      = w->m_page_size;
-            const u32 max_entities   = w->m_max_entities;
-            const u32 max_components = w->m_max_components; // Convert mask words back to component count
+            const u32 max_components = w->m_max_components;
             for (u32 i = 0; i < max_components; ++i)
             {
                 cp_bin_t* bin = &w->m_bins[i];
-                if (bin->m_element_size == 0)
+                if (bin->m_reserved_pages == 0)
                     continue;
-                v_alloc_release(bin->m_sparse, max_entities * sizeof(u16));
-                v_alloc_release(bin->m_dense_entities, max_entities * sizeof(u16));
-
-                const u32 dense_dat_reserved = math::alignUp((u32)(max_entities * bin->m_element_size), page_size);
-                v_alloc_release(bin->m_dense_data, dense_dat_reserved);
+                const u32 reserved_size = bin->m_reserved_pages * page_size;
+                v_alloc_release(bin->m_sparse, reserved_size);
             }
 
             v_alloc_release(w, w->m_reserved_size);
@@ -155,11 +154,22 @@ namespace ncore
             bin->m_element_size = element_size;
 
             // Reserve virtual address space ONLY — 0 KiB physical RAM committed yet
-            const u32 dense_dat_reserved = math::alignUp((u32)(w->m_max_entities * bin->m_element_size), w->m_page_size);
-            bin->m_dense_data            = (u8*)v_alloc_reserve(dense_dat_reserved);
-            const u32 dense_ent_reserved = math::alignUp((u32)(w->m_max_entities * sizeof(u16)), w->m_page_size);
-            bin->m_dense_entities        = (u16*)v_alloc_reserve(dense_ent_reserved);
-            bin->m_sparse                = (u16*)v_alloc_reserve(math::alignUp((u32)(w->m_max_entities * sizeof(u16)), w->m_page_size));
+            // const u32 dense_dat_reserved = math::alignUp((u32)(w->m_max_entities * bin->m_element_size), w->m_page_size);
+            // bin->m_dense_data            = (u8*)v_alloc_reserve(dense_dat_reserved);
+            // const u32 dense_ent_reserved = math::alignUp((u32)(w->m_max_entities * sizeof(u16)), w->m_page_size);
+            // bin->m_dense_entities        = (u16*)v_alloc_reserve(dense_ent_reserved);
+            // bin->m_sparse                = (u16*)v_alloc_reserve(math::alignUp((u32)(w->m_max_entities * sizeof(u16)), w->m_page_size));
+
+            u32 reserve_size = (u32)(w->m_max_entities * sizeof(u16));      // sparse
+            reserve_size += (u32)(w->m_max_entities * bin->m_element_size); // dense_data
+            reserve_size += (u32)(w->m_max_entities * sizeof(u16));         // dense_entities
+
+            reserve_size          = math::alignUp(reserve_size, w->m_page_size);
+            byte* base            = (byte*)v_alloc_reserve(reserve_size);
+            bin->m_reserved_pages = reserve_size / w->m_page_size;
+            bin->m_sparse         = (u16*)base;
+            bin->m_dense_data     = base + (u32)(w->m_max_entities * sizeof(u16));
+            bin->m_dense_entities = (u16*)(bin->m_dense_data + (u32)(w->m_max_entities * bin->m_element_size));
         }
 
         /* -------------------------------------------------------------------------
@@ -171,7 +181,7 @@ namespace ncore
                 return nullptr;
 
             const u16 index = entity_index(entity);
-            cp_bin_t* bin = &w->m_bins[comp_id];
+            cp_bin_t* bin   = &w->m_bins[comp_id];
             if (bin->m_element_size == 0)
                 return nullptr;
 
@@ -217,7 +227,7 @@ namespace ncore
                 bin->m_dense_data_committed_size += w->m_page_size;
             }
 
-            bin->m_sparse[index]       = slot;
+            bin->m_sparse[index]        = slot;
             bin->m_dense_entities[slot] = index;
             bin->m_count                = slot + 1u;
 
@@ -255,18 +265,18 @@ namespace ncore
             const u32 mask_idx = index * (w->m_max_components >> 6);
             if (!mask_has(&w->m_masks[mask_idx], comp_id))
                 return NULL;
-            const cp_bin_t* bin  = &w->m_bins[comp_id];
+            const cp_bin_t* bin = &w->m_bins[comp_id];
             if (bin->m_element_size == 0)
                 return nullptr;
-            u16             slot = bin->m_sparse[index];
+            u16 slot = bin->m_sparse[index];
             return (void*)(bin->m_dense_data + ((u32)slot * bin->m_element_size));
         }
 
         void* get_raw_unchecked(const world_t* w, entity_t entity, u8 comp_id)
         {
             const u32       index = entity_index(entity);
-            const cp_bin_t* bin      = &w->m_bins[comp_id];
-            u16             slot     = bin->m_sparse[index];
+            const cp_bin_t* bin   = &w->m_bins[comp_id];
+            u16             slot  = bin->m_sparse[index];
             return (void*)(bin->m_dense_data + ((u32)slot * bin->m_element_size));
         }
 
