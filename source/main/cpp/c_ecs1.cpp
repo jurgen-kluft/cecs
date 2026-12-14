@@ -35,27 +35,14 @@ namespace ncore
             bool m_dirty;                         // True if tombstones exist or out-of-order insert occurred
         };
 
-        template <typename T> static T* s_cursor_advance(byte*& cursor, uint_t count)
+        template <typename T> static T* s_cursor_advance(byte* base, u32& cursor, uint_t count)
         {
-            T* result = (T*)cursor;
+            T* result = (T*)(base + cursor);
             cursor += sizeof(T) * count;
             return result;
         }
 
-        static bool s_cursor_commit(byte* base, byte* cursor, u32& committed, u32 page_size)
-        {
-            const u32 end      = (u32)(cursor - base);
-            const u32 required = (end + page_size - 1) & ~(page_size - 1);
-            if (required > committed)
-            {
-                v_alloc_commit(base + committed, (uint_t)(required - committed));
-                committed = required;
-            }
-            return true;
-        }
-
-        template <typename T>
-        static void s_ensure_committed(T* base, u32& committed_bytes, u32 required_bytes, u32 maximum_bytes, u32 page_size, bool initialize_new = false, u8 initial_value = 0)
+        template <typename T> static void s_ensure_committed(T* base, u32& committed_bytes, u32 required_bytes, u32 maximum_bytes, u32 page_size, bool initialize_new = false, u8 initial_value = 0)
         {
             ASSERT(base != nullptr);
             ASSERT(page_size != 0);
@@ -126,24 +113,28 @@ namespace ncore
             byte* base = (byte*)v_alloc_reserve((uint_t)reserve_size);
             if (base == nullptr)
                 return nullptr;
-                
-            byte* cursor    = base;
-            u32   committed = 0;
 
-            world_t* w = s_cursor_advance<world_t>(cursor, 1);
-            s_cursor_commit(base, cursor, committed, page_size);
+            u32 cursor    = 0;
+            u32 committed = 0;
+            const u32 max_reserved_bytes = page_size * 256;
+
+            world_t* w = s_cursor_advance<world_t>(base, cursor, 1);
+            
+            // Ensure we have at least committed memory for the world structure
+            s_ensure_committed(base, committed, cursor, max_reserved_bytes, page_size);
+
             w->m_page_size     = page_size;
             w->m_reserved_size = reserve_size;
 
             w->m_max_components = max_components;
             w->m_max_entities   = max_entities;
             w->m_max_components = max_components;
-            w->m_masks          = s_cursor_advance<mask_t>(cursor, (w->m_max_components >> 6) * w->m_max_entities);
-            w->m_bins           = s_cursor_advance<cp_bin_t>(cursor, max_components);
-            w->m_generations    = s_cursor_advance<u16>(cursor, w->m_max_entities);
-            w->m_free_next      = s_cursor_advance<u16>(cursor, w->m_max_entities);
+            w->m_masks          = s_cursor_advance<mask_t>(base, cursor, (w->m_max_components >> 6) * w->m_max_entities);
+            w->m_bins           = s_cursor_advance<cp_bin_t>(base, cursor, max_components);
+            w->m_generations    = s_cursor_advance<u16>(base, cursor, w->m_max_entities);
+            w->m_free_next      = s_cursor_advance<u16>(base,cursor, w->m_max_entities);
 
-            s_cursor_commit(base, cursor, committed, page_size);
+            s_ensure_committed(base, committed, cursor, max_reserved_bytes, page_size);
 
             w->m_high_water_entity = 0u;
             w->m_free_head         = INVALID_SLOT;
@@ -178,9 +169,9 @@ namespace ncore
             g_memset(bin, 0, sizeof(*bin));
             bin->m_element_size = element_size;
 
-            const u32 sparse_max_bytes         = w->m_max_entities * sizeof(u16);
-            const u32 dense_data_max_bytes     = w->m_max_entities * bin->m_element_size;
-            const u32 dense_entities_max_bytes = w->m_max_entities * sizeof(u16);
+            const u32 sparse_max_bytes              = w->m_max_entities * sizeof(u16);
+            const u32 dense_data_max_bytes          = w->m_max_entities * bin->m_element_size;
+            const u32 dense_entities_max_bytes      = w->m_max_entities * sizeof(u16);
             const u32 sparse_reserved_bytes         = math::alignUp(sparse_max_bytes, w->m_page_size);
             const u32 dense_data_reserved_bytes     = math::alignUp(dense_data_max_bytes, w->m_page_size);
             const u32 dense_entities_reserved_bytes = math::alignUp(dense_entities_max_bytes, w->m_page_size);
