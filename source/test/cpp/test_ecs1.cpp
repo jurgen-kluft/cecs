@@ -54,7 +54,6 @@ UNITTEST_SUITE_BEGIN(ecs1)
             CHECK_NOT_NULL(world->m_masks);
             CHECK_NOT_NULL(world->m_bins);
             CHECK_NOT_NULL(world->m_generations);
-            CHECK_NOT_NULL(world->m_free_next);
 
             world_destroy(world);
         }

@@ -21,17 +21,23 @@ namespace ncore
 
         struct world_t
         {
-            mask_t*   m_masks;             // 2 MiB flat array
-            cp_bin_t* m_bins;              // Array of component bins
-            u16*      m_generations;       // 128 KiB: 0 = dead, >= 1 = alive
-            u16*      m_free_next;         // 128 KiB: intrusive free-list next index
-            u32       m_page_size;         // >= 16384
-            u32       m_high_water_entity; // Highest allocated entity ID + 1
-            u32       m_max_entities;      // Maximum number of entities supported (must be < 65536)
-            u16       m_max_components;    // Maximum number of components supported (multiple of 64)
-            u16       m_free_head;         // Head of recycled slots (0xFFFF = empty)
-            u16       m_alive_count;       // Total currently active entities
-            u32       m_reserved_size;     // Size of the world reservation
+            mask_t*   m_masks;                      // 2 MiB flat array
+            cp_bin_t* m_bins;                       // Array of component bins
+            u16*      m_generations;                // 128 KiB: 0 = dead, >= 1 = alive
+            u8*       m_tags;                       // Array of entity tags (N bytes per entity)
+            u64       m_entity_bin0;                // u64, hierarchical bitmap to identify free entities
+            u64*      m_entity_bin1;                // u64[64]
+            u64*      m_entity_bin2;                // u64[64*16]
+            u32       m_high_water_entity;          // Highest allocated entity ID + 1
+            u32       m_alive_count;                // Total currently active entities
+            u32       m_max_entities;               // Maximum number of entities supported (must be < 65536)
+            u32       m_masks_committed_size;       // Size of the committed masks array in bytes
+            u32       m_generations_committed_size; // Size of the committed generations array in bytes
+            u32       m_tags_committed_size;        // Size of the committed tags array in bytes
+            u32       m_page_size;                  // >= 16384
+            u16       m_tag_bytes_per_entity;       // Number of tag bytes per entity
+            u16       m_max_components;             // Maximum number of components supported (multiple of 64)
+            u16       m_reserved_pages;             // Number of reserved pages for world_t
         };
 
         typedef u32 entity_t;

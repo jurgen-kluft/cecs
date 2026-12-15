@@ -3,6 +3,7 @@
 #include "ccore/c_debug.h"
 #include "ccore/c_math.h"
 #include "ccore/c_memory.h"
+#include "ccore/c_bitvec.h"
 
 #include "cecs/c_ecs1.h"
 
@@ -35,6 +36,9 @@ namespace ncore
             bool m_dirty;                         // True if tombstones exist or out-of-order insert occurred
         };
 
+        static inline u32 s_align_to_pagesize(u32 size, u32 page_size) { return math::alignUp(size, page_size); }
+        static inline u32 s_num_pages(u32 size, u32 page_size) { return (s_align_to_pagesize(size, page_size) + page_size - 1u) / page_size; }
+
         template <typename T> static T* s_cursor_advance(byte* base, u32& cursor, uint_t count)
         {
             T* result = (T*)(base + cursor);
@@ -52,8 +56,8 @@ namespace ncore
             ASSERT(((uptr_t)base % page_size) == 0);
             ASSERT((committed_bytes % page_size) == 0);
 
-            const u32 reserved_bytes = math::alignUp(maximum_bytes, page_size);
-            const u32 target_bytes   = math::alignUp(required_bytes, page_size);
+            const u32 reserved_bytes = s_align_to_pagesize(maximum_bytes, page_size);
+            const u32 target_bytes   = s_align_to_pagesize(required_bytes, page_size);
             ASSERT(committed_bytes <= reserved_bytes);
             ASSERT(target_bytes <= reserved_bytes);
             if (target_bytes <= committed_bytes)
@@ -77,7 +81,7 @@ namespace ncore
         {
             const u16 index = entity_index(e);
             const u16 gen   = entity_gen(e);
-            return index < w->m_max_entities && gen != 0u && w->m_generations[index] == gen;
+            return index < w->m_high_water_entity && gen != 0u && w->m_generations[index] == gen;
         }
 
         static inline void mask_set(mask_t* m, u8 comp_id) { m[comp_id >> 6] |= (1ULL << (comp_id & 63u)); }
@@ -101,45 +105,71 @@ namespace ncore
 
             // Use virtual memory to allocate the world structure and arrays
             u32 reserve_size = sizeof(world_t);
-            reserve_size += (u32)(sizeof(mask_t) * (max_components >> 6) * max_entities);
             reserve_size += (u32)(sizeof(cp_bin_t) * max_components);
-            reserve_size += (u32)(sizeof(u16) * max_entities); // generations
-            reserve_size += (u32)(sizeof(u16) * max_entities); // free_next
+            reserve_size += (u32)(sizeof(u64) * 16 + sizeof(u64) * 1024); // entity bins (m_entity_bin0, m_entity_bin1, m_entity_bin2)
 
             // Align reserve size to num pages
             const u32 page_size = v_alloc_get_page_size();
-            reserve_size        = (reserve_size + page_size - 1u) & ~(page_size - 1u);
+            reserve_size        = s_align_to_pagesize(reserve_size, page_size);
 
             byte* base = (byte*)v_alloc_reserve((uint_t)reserve_size);
             if (base == nullptr)
                 return nullptr;
 
-            u32 cursor    = 0;
-            u32 committed = 0;
+            u32       cursor             = 0;
+            u32       committed          = 0;
             const u32 max_reserved_bytes = page_size * 256;
 
             world_t* w = s_cursor_advance<world_t>(base, cursor, 1);
-            
+
             // Ensure we have at least committed memory for the world structure
             s_ensure_committed(base, committed, cursor, max_reserved_bytes, page_size);
 
-            w->m_page_size     = page_size;
-            w->m_reserved_size = reserve_size;
+            w->m_page_size      = page_size;
+            w->m_reserved_pages = reserve_size / page_size;
 
-            w->m_max_components = max_components;
-            w->m_max_entities   = max_entities;
-            w->m_max_components = max_components;
-            w->m_masks          = s_cursor_advance<mask_t>(base, cursor, (w->m_max_components >> 6) * w->m_max_entities);
-            w->m_bins           = s_cursor_advance<cp_bin_t>(base, cursor, max_components);
-            w->m_generations    = s_cursor_advance<u16>(base, cursor, w->m_max_entities);
-            w->m_free_next      = s_cursor_advance<u16>(base,cursor, w->m_max_entities);
+            w->m_tag_bytes_per_entity = 2; // TODO needs a function parameter to determine tag bytes per entity
+            w->m_max_components       = max_components;
+            w->m_max_entities         = max_entities;
+            w->m_max_components       = max_components;
+            w->m_bins                 = s_cursor_advance<cp_bin_t>(base, cursor, max_components);
+
+            w->m_entity_bin0 = 0u;
+            w->m_entity_bin1 = s_cursor_advance<u64>(base, cursor, 16);
+            w->m_entity_bin2 = s_cursor_advance<u64>(base, cursor, 1024);
 
             s_ensure_committed(base, committed, cursor, max_reserved_bytes, page_size);
 
+            // const u32 masks_data_num_pages = ((u32)(sizeof(mask_t) * max_components * max_entities) + (page_size - 1u)) / page_size;
+            const u32 masks_data_num_pages = s_num_pages(sizeof(mask_t) * (max_components >> 6) * max_entities, page_size);
+            w->m_masks                     = (mask_t*)v_alloc_reserve(masks_data_num_pages * page_size);
+            if (w->m_masks == nullptr)
+            {
+                v_alloc_release(base, reserve_size);
+                return nullptr;
+            }
+
+            const u32 generations_data_num_pages = s_num_pages(sizeof(u16) * max_entities, page_size);
+            w->m_generations                     = (u16*)v_alloc_reserve(generations_data_num_pages * page_size);
+            if (w->m_generations == nullptr)
+            {
+                v_alloc_release(w->m_masks, masks_data_num_pages * page_size);
+                v_alloc_release(base, reserve_size);
+                return nullptr;
+            }
+
+            const u32 tags_data_num_pages = s_num_pages(w->m_tag_bytes_per_entity * max_entities, page_size);
+            w->m_tags                     = (u8*)v_alloc_reserve(tags_data_num_pages * page_size);
+            if (w->m_tags == nullptr)
+            {
+                v_alloc_release(w->m_generations, generations_data_num_pages * page_size);
+                v_alloc_release(w->m_masks, masks_data_num_pages * page_size);
+                v_alloc_release(base, reserve_size);
+                return nullptr;
+            }
+
             w->m_high_water_entity = 0u;
-            w->m_free_head         = INVALID_SLOT;
             w->m_alive_count       = 0u;
-            g_memset(w->m_generations, 0, w->m_max_entities * sizeof(u16));
 
             return w;
         }
@@ -153,11 +183,19 @@ namespace ncore
                 cp_bin_t* bin = &w->m_bins[i];
                 if (bin->m_reserved_pages == 0)
                     continue;
-                const u32 reserved_size = bin->m_reserved_pages * page_size;
-                v_alloc_release(bin->m_sparse, reserved_size);
+                const u32 bin_reserved_size = bin->m_reserved_pages * page_size;
+                v_alloc_release(bin->m_sparse, bin_reserved_size);
             }
 
-            v_alloc_release(w, w->m_reserved_size);
+            const u64 world_reserved_size        = w->m_reserved_pages * w->m_page_size;
+            const u32 masks_data_num_pages       = s_num_pages(sizeof(mask_t) * (max_components >> 6) * w->m_max_entities, page_size);
+            const u32 generations_data_num_pages = s_num_pages(sizeof(u16) * w->m_max_entities, page_size);
+            const u32 tags_data_num_pages        = s_num_pages(w->m_tag_bytes_per_entity * w->m_max_entities, page_size);
+
+            v_alloc_release(w->m_masks, masks_data_num_pages * page_size);
+            v_alloc_release(w->m_generations, generations_data_num_pages * page_size);
+            v_alloc_release(w->m_tags, tags_data_num_pages * page_size);
+            v_alloc_release(w, world_reserved_size);
         }
 
         void register_component(world_t* w, u8 comp_id, u32 element_size)
@@ -303,29 +341,40 @@ namespace ncore
 
         entity_t create_entity(world_t* w)
         {
-            u16 idx;
+            if (w->m_alive_count == w->m_max_entities)
+                return NULL_ENTITY;
 
-            if (w->m_free_head != INVALID_SLOT)
+            s32 index = nbitvec18::find_free_and_remove(&w->m_entity_bin0, w->m_entity_bin1, w->m_entity_bin2, w->m_high_water_entity);
+            if (index < 0)
             {
-                // Pop recycled index from free list
-                idx            = w->m_free_head;
-                w->m_free_head = w->m_free_next[idx];
-            }
-            else
-            {
-                if (w->m_high_water_entity >= w->m_max_entities)
-                    return NULL_ENTITY;
-                idx = (u16)w->m_high_water_entity++;
+                index = w->m_high_water_entity++;
+
+                // Ensure masks, generation and tags have committed enough pages for this entity
+                const u32 high_water_index = w->m_high_water_entity;
+
+                const u32 masks_high_water    = high_water_index * (w->m_max_components >> 6) * sizeof(u64);
+                const u32 masks_reserved_size = w->m_max_entities * (w->m_max_components >> 6) * sizeof(u64);
+                s_ensure_committed(w->m_masks, w->m_masks_committed_size, masks_high_water, masks_reserved_size, w->m_page_size);
+
+                const u32 gens_high_water    = high_water_index * sizeof(u16);
+                const u32 gens_reserved_size = w->m_max_entities * sizeof(u16);
+                s_ensure_committed(w->m_generations, w->m_generations_committed_size, gens_high_water, gens_reserved_size, w->m_page_size);
+
+                const u32 tags_high_water    = high_water_index * w->m_tag_bytes_per_entity * sizeof(u8);
+                const u32 tags_reserved_size = w->m_max_entities * w->m_tag_bytes_per_entity * sizeof(u8);
+                s_ensure_committed(w->m_tags, w->m_tags_committed_size, tags_high_water, tags_reserved_size, w->m_page_size);
             }
 
             // Increment generation, skipping 0 so live handles are never null
-            u16 gen = (u16)(w->m_generations[idx] + 1u);
-            if (gen == 0u)
-                gen = 1u;
-            w->m_generations[idx] = gen;
+            const u16 idx = (u16)index;
+            const u16 gen = (w->m_generations[idx] == 0xffff) ? 1u : (w->m_generations[idx] + 1u);
 
-            const u32 mask_index = (u32)idx * (w->m_max_components >> 6);
-            g_memset(&w->m_masks[mask_index], 0, sizeof(mask_t) * (w->m_max_components >> 6));
+            const u32 num_mask_words = (w->m_max_components >> 6);
+            const u32 mask_index     = (u32)idx * num_mask_words;
+            for (u32 i = 0; i < num_mask_words; ++i)
+                w->m_masks[mask_index + i] = 0;
+
+            w->m_generations[idx] = gen;
             w->m_alive_count++;
 
             return make_entity(idx, gen);
@@ -333,8 +382,8 @@ namespace ncore
 
         void destroy_entity(world_t* w, entity_t e)
         {
-            u32 idx = entity_index(e);
-            u32 gen = entity_gen(e);
+            const u32 idx = entity_index(e);
+            const u32 gen = entity_gen(e);
 
             // Ignore null or already-destroyed handles safely
             if (!entity_is_alive(w, e))
@@ -363,14 +412,11 @@ namespace ncore
             }
 
             // Invalidate handle immediately: bump generation so stale handles fail is_alive()
-            u16 next_gen = (u16)(gen + 1u);
-            if (next_gen == 0u)
-                next_gen = 1u;
-            w->m_generations[idx] = next_gen;
+            w->m_generations[idx] = (gen == 0xFFFF) ? 1 : (gen + 1);
 
-            // Push onto intrusive free list
-            w->m_free_next[idx] = w->m_free_head;
-            w->m_free_head      = idx;
+            // Mark this entity slot as free in the bitvector
+            nbitvec18::set_free(&w->m_entity_bin0, w->m_entity_bin1, w->m_entity_bin2, w->m_high_water_entity, idx);
+
             w->m_alive_count--;
         }
 
