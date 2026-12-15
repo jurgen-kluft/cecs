@@ -104,6 +104,118 @@ UNITTEST_SUITE_BEGIN(ecs1)
             world_destroy(world);
         }
 
+        UNITTEST_TEST(tags_are_independent_and_respect_boundaries)
+        {
+            world_t* world = world_init(128, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            const entity_t first  = create_entity(world);
+            const entity_t second = create_entity(world);
+            CHECK_FALSE(HAS_TAG(world, first, 0));
+            CHECK_FALSE(HAS_TAG(world, first, 15));
+
+            ADD_TAG(world, first, 0);
+            ADD_TAG(world, first, 7);
+            ADD_TAG(world, first, 8);
+            ADD_TAG(world, first, 15);
+            ADD_TAG(world, first, 8);
+            ADD_TAG(world, second, 0);
+            CHECK_TRUE(HAS_TAG(world, first, 0));
+            CHECK_TRUE(HAS_TAG(world, first, 7));
+            CHECK_TRUE(HAS_TAG(world, first, 8));
+            CHECK_TRUE(HAS_TAG(world, first, 15));
+            CHECK_FALSE(HAS_TAG(world, second, 8));
+
+            REMOVE_TAG(world, first, 7);
+            REMOVE_TAG(world, first, 7);
+            CHECK_FALSE(HAS_TAG(world, first, 7));
+            CHECK_TRUE(HAS_TAG(world, first, 0));
+            CHECK_TRUE(HAS_TAG(world, first, 8));
+            CHECK_TRUE(HAS_TAG(world, first, 15));
+
+            ADD_TAG(world, first, 16);
+            REMOVE_TAG(world, first, 16);
+            ADD_TAG(world, first, 255);
+            CHECK_FALSE(HAS_TAG(world, first, 16));
+            CHECK_FALSE(HAS_TAG(world, first, 255));
+            CHECK_TRUE(HAS_TAG(world, second, 0));
+
+            world_destroy(world);
+        }
+
+        UNITTEST_TEST(recycled_entities_start_without_tags)
+        {
+            world_t* world = world_init(128, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            const entity_t stale = create_entity(world);
+            const entity_t other = create_entity(world);
+            ADD_TAG(world, stale, 0);
+            ADD_TAG(world, stale, 8);
+            ADD_TAG(world, other, 8);
+            destroy_entity(world, stale);
+            CHECK_FALSE(HAS_TAG(world, stale, 0));
+
+            const entity_t replacement = create_entity(world);
+            CHECK_NOT_EQUAL(stale, replacement);
+            CHECK_EQUAL(stale & 0xFFFFu, replacement & 0xFFFFu);
+            CHECK_FALSE(HAS_TAG(world, replacement, 0));
+            CHECK_FALSE(HAS_TAG(world, replacement, 8));
+            CHECK_TRUE(HAS_TAG(world, other, 8));
+
+            ADD_TAG(world, replacement, 7);
+            ADD_TAG(world, stale, 15);
+            REMOVE_TAG(world, stale, 7);
+            CHECK_FALSE(HAS_TAG(world, stale, 7));
+            CHECK_TRUE(HAS_TAG(world, replacement, 7));
+            CHECK_FALSE(HAS_TAG(world, replacement, 15));
+
+            world_destroy(world);
+        }
+
+        UNITTEST_TEST(tags_work_across_storage_pages)
+        {
+            world_t* world = world_init(0xFFFFu, 64);
+            CHECK_NOT_NULL(world);
+            if (world == nullptr)
+                return;
+
+            const u32 boundary = world->m_page_size / world->m_tag_bytes_per_entity;
+            CHECK_TRUE(boundary < world->m_max_entities);
+            if (boundary >= world->m_max_entities)
+            {
+                world_destroy(world);
+                return;
+            }
+
+            entity_t before = 0;
+            entity_t after  = 0;
+            for (u32 i = 0; i <= boundary; ++i)
+            {
+                const entity_t entity = create_entity(world);
+                if (i + 1u == boundary)
+                    before = entity;
+                else if (i == boundary)
+                    after = entity;
+            }
+
+            CHECK_FALSE(HAS_TAG(world, before, 15));
+            CHECK_FALSE(HAS_TAG(world, after, 0));
+            ADD_TAG(world, before, 15);
+            ADD_TAG(world, after, 0);
+            CHECK_TRUE(HAS_TAG(world, before, 15));
+            CHECK_TRUE(HAS_TAG(world, after, 0));
+            REMOVE_TAG(world, before, 15);
+            CHECK_FALSE(HAS_TAG(world, before, 15));
+            CHECK_TRUE(HAS_TAG(world, after, 0));
+
+            world_destroy(world);
+        }
+
         UNITTEST_TEST(component_add_get_remove_and_destroy)
         {
             world_t* world = world_init(128, 64);

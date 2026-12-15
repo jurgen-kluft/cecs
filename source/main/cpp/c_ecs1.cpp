@@ -231,7 +231,7 @@ namespace ncore
         /* -------------------------------------------------------------------------
          * 5. Add / Get / Remove Operations
          * ------------------------------------------------------------------------- */
-        void* add_raw(world_t* w, entity_t entity, u8 comp_id, const void* initial_data)
+        void* add_raw_component(world_t* w, entity_t entity, u8 comp_id, const void* initial_data)
         {
             if (!entity_is_alive(w, entity) || comp_id >= w->m_max_components)
                 return nullptr;
@@ -296,7 +296,7 @@ namespace ncore
             return dst;
         }
 
-        void* get_raw(const world_t* w, entity_t entity, u8 comp_id)
+        void* get_raw_component(const world_t* w, entity_t entity, u8 comp_id)
         {
             if (!entity_is_alive(w, entity) || comp_id >= w->m_max_components)
                 return nullptr;
@@ -312,7 +312,7 @@ namespace ncore
             return (void*)(bin->m_dense_data + ((u32)slot * bin->m_element_size));
         }
 
-        void* get_raw_unchecked(const world_t* w, entity_t entity, u8 comp_id)
+        void* get_raw_component_unchecked(const world_t* w, entity_t entity, u8 comp_id)
         {
             const u32       index = entity_index(entity);
             const cp_bin_t* bin   = &w->m_bins[comp_id];
@@ -337,6 +337,33 @@ namespace ncore
             bin->m_sparse[index] = INVALID_SLOT;
             bin->m_dirty         = true;
             mask_clear(&w->m_masks[mask_idx], comp_id);
+        }
+
+        bool has_tag(const world_t* w, entity_t entity, u8 tag_id)
+        {
+            if (!entity_is_alive(w, entity) || (tag_id>>3) >= w->m_tag_bytes_per_entity)
+                return false;
+            const u32 index = entity_index(entity);
+            const u8* tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id>>3)];
+            return (*tag_ptr & (1u << (tag_id & 7))) != 0;
+        }
+
+        void set_tag(world_t* w, entity_t entity, u8 tag_id)
+        {
+            if (!entity_is_alive(w, entity) || (tag_id>>3) >= w->m_tag_bytes_per_entity)
+                return;
+            const u32 index = entity_index(entity);
+            u8* tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id>>3)];
+            *tag_ptr |= (1u << (tag_id & 7));
+        }
+
+        void clr_tag(world_t* w, entity_t entity, u8 tag_id)
+        {
+            if (!entity_is_alive(w, entity) || (tag_id>>3) >= w->m_tag_bytes_per_entity)
+                return;
+            const u32 index = entity_index(entity);
+            u8* tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id>>3)];
+            *tag_ptr &= ~(1u << (tag_id & 7));
         }
 
         entity_t create_entity(world_t* w)
@@ -373,6 +400,7 @@ namespace ncore
             const u32 mask_index     = (u32)idx * num_mask_words;
             for (u32 i = 0; i < num_mask_words; ++i)
                 w->m_masks[mask_index + i] = 0;
+            g_memset(&w->m_tags[(u32)idx * w->m_tag_bytes_per_entity], 0, w->m_tag_bytes_per_entity);
 
             w->m_generations[idx] = gen;
             w->m_alive_count++;

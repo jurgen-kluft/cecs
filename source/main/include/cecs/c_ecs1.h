@@ -50,19 +50,27 @@ namespace ncore
 
         void  register_component(world_t* w, u8 comp_id, u32 element_size);
         void  remove_component(world_t* w, entity_t entity, u8 comp_id);
-        void* add_raw(world_t* w, entity_t entity, u8 comp_id, const void* initial_data);
-        void* get_raw(const world_t* w, entity_t entity, u8 comp_id);
-        void* get_raw_unchecked(const world_t* w, entity_t entity, u8 comp_id);
+        void* add_raw_component(world_t* w, entity_t entity, u8 comp_id, const void* initial_data);
+        void* get_raw_component(const world_t* w, entity_t entity, u8 comp_id);
+        void* get_raw_component_unchecked(const world_t* w, entity_t entity, u8 comp_id);
+
+        bool has_tag(const world_t* w, entity_t entity, u8 tag_id);
+        void set_tag(world_t* w, entity_t entity, u8 tag_id);
+        void clr_tag(world_t* w, entity_t entity, u8 tag_id);
 
     } // namespace necs
 
 #define REGISTER_COMPONENT(w, Type, ID) necs::register_component((w), (ID), (u32)sizeof(Type))
-#define ADD_COMPONENT(w, ent, Type, ID, init_ptr) ((Type*)necs::add_raw((w), (ent), (ID), (init_ptr)))
-#define GET_COMPONENT(w, ent, Type, ID) ((Type*)necs::get_raw((w), (ent), (ID)))
+#define ADD_COMPONENT(w, ent, Type, ID, init_ptr) ((Type*)necs::add_raw_component((w), (ent), (ID), (init_ptr)))
+#define GET_COMPONENT(w, ent, Type, ID) ((Type*)necs::get_raw_component((w), (ent), (ID)))
 #define REMOVE_COMPONENT(w, ent, ID) necs::remove_component((w), (ent), (ID))
 
+#define HAS_TAG(w, ent, ID) necs::has_tag((w), (ent), (ID))
+#define ADD_TAG(w, ent, ID) necs::set_tag((w), (ent), (ID))
+#define REMOVE_TAG(w, ent, ID) necs::clr_tag((w), (ent), (ID))
+
 // Fast unchecked fetch inside a query loop where the bitmask already matched
-#define GET_COMPONENT_UNCHECKED(w, ent, Type, ID) ((Type*)necs::get_raw_unchecked((w), (ent), (ID)))
+#define GET_COMPONENT_UNCHECKED(w, ent, Type, ID) ((Type*)necs::get_raw_component_unchecked((w), (ent), (ID)))
 
 } // namespace ncore
 
