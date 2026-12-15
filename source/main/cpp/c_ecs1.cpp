@@ -1,5 +1,4 @@
 #include "ccore/c_target.h"
-#include "ccore/c_arena.h"
 #include "ccore/c_debug.h"
 #include "ccore/c_math.h"
 #include "ccore/c_memory.h"
@@ -341,28 +340,28 @@ namespace ncore
 
         bool has_tag(const world_t* w, entity_t entity, u8 tag_id)
         {
-            if (!entity_is_alive(w, entity) || (tag_id>>3) >= w->m_tag_bytes_per_entity)
+            if (!entity_is_alive(w, entity) || (tag_id >> 3) >= w->m_tag_bytes_per_entity)
                 return false;
-            const u32 index = entity_index(entity);
-            const u8* tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id>>3)];
+            const u32 index   = entity_index(entity);
+            const u8* tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id >> 3)];
             return (*tag_ptr & (1u << (tag_id & 7))) != 0;
         }
 
         void set_tag(world_t* w, entity_t entity, u8 tag_id)
         {
-            if (!entity_is_alive(w, entity) || (tag_id>>3) >= w->m_tag_bytes_per_entity)
+            if (!entity_is_alive(w, entity) || (tag_id >> 3) >= w->m_tag_bytes_per_entity)
                 return;
-            const u32 index = entity_index(entity);
-            u8* tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id>>3)];
+            const u32 index   = entity_index(entity);
+            u8*       tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id >> 3)];
             *tag_ptr |= (1u << (tag_id & 7));
         }
 
         void clr_tag(world_t* w, entity_t entity, u8 tag_id)
         {
-            if (!entity_is_alive(w, entity) || (tag_id>>3) >= w->m_tag_bytes_per_entity)
+            if (!entity_is_alive(w, entity) || (tag_id >> 3) >= w->m_tag_bytes_per_entity)
                 return;
-            const u32 index = entity_index(entity);
-            u8* tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id>>3)];
+            const u32 index   = entity_index(entity);
+            u8*       tag_ptr = &w->m_tags[index * w->m_tag_bytes_per_entity + (tag_id >> 3)];
             *tag_ptr &= ~(1u << (tag_id & 7));
         }
 

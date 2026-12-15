@@ -1,5 +1,5 @@
-#ifndef __CH__
-#define __CH__
+#ifndef __CECS_C_ECS1_H__
+#define __CECS_C_ECS1_H__
 #include "ccore/c_target.h"
 #ifdef USE_PRAGMA_ONCE
 #    pragma once
@@ -74,4 +74,4 @@ namespace ncore
 
 } // namespace ncore
 
-#endif
+#endif // __CECS_C_ECS1_H__

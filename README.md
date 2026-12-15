@@ -15,8 +15,7 @@ For prototyping you can introduce a single entity type and just work on your gam
 and once every aspect becomes more crystalized you can then categorize entity types.
 
 NOTE: This library has been mostly a development out of curiousity and figuring out how
-to come up with something simple and efficient. The primary focus was on memory consumption 
-with the secondary focus on performance.  
+to come up with something simple and efficient. The primary focus was memory consumption with an additional focus on performance.  
 
 ```c++
 
@@ -94,5 +93,4 @@ while (!iter.end())
 
 ## Dependencies
 
-- cbase (for alloc_t and hbb_t)
-
+- ccore (for virtual memory and bitvec)
